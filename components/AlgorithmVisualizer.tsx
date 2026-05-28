@@ -1,35 +1,46 @@
-import React, { useState, useEffect } from 'react';
-import { View, StyleSheet, TouchableOpacity, ScrollView, Modal, SafeAreaView } from 'react-native';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  View,
+  StyleSheet,
+  TouchableOpacity,
+  ScrollView,
+  Modal,
+  SafeAreaView,
+} from 'react-native';
+import { Canvas, Path, Rect, Line } from '@shopify/react-native-skia';
 import { Colors } from '@/constants/colors';
 import { Spacing } from '@/constants/spacing';
 import { UIText } from '@/components/ui/UIText';
 import { MonoText } from '@/components/ui/MonoText';
 import { Button } from '@/components/ui/Button';
-import { StatusChip } from '@/components/ui/StatusChip';
 import { Card } from '@/components/ui/Card';
 
-// UI Icons
+// Playback Icons
 import { PlayStep } from '@/components/icons/ui/PlayStep';
 import { PausePlayback } from '@/components/icons/ui/PausePlayback';
 import { StepBack } from '@/components/icons/ui/StepBack';
 import { StepForward } from '@/components/icons/ui/StepForward';
 import { CloseIcon } from '@/components/icons/ui/CloseIcon';
 
-// Core Assets/Icons for Data Structures
+// Road Icons
 import { RoadPassable } from '@/components/icons/road/RoadPassable';
 import { RoadDamaged } from '@/components/icons/road/RoadDamaged';
 import { RoadBlocked } from '@/components/icons/road/RoadBlocked';
-import { RoadFlooded } from '@/components/icons/road/RoadFlooded';
 
+// Supply Icons
 import { SupplyFood } from '@/components/icons/supply/SupplyFood';
 import { SupplyWater } from '@/components/icons/supply/SupplyWater';
 import { SupplyMedical } from '@/components/icons/supply/SupplyMedical';
 import { SupplyRescue } from '@/components/icons/supply/SupplyRescue';
 
+// Truck Icons
 import { TruckIdle } from '@/components/icons/truck/TruckIdle';
 import { TruckLoaded } from '@/components/icons/truck/TruckLoaded';
 import { TruckEnRoute } from '@/components/icons/truck/TruckEnRoute';
+
+// Map Icons
 import { BarangayNode } from '@/components/icons/map/BarangayNode';
+import { MSTEdgeIndicator } from '@/components/icons/map/MSTEdgeIndicator';
 
 import { useOperationStore } from '@/stores/useOperationStore';
 
@@ -40,7 +51,8 @@ interface VisualizerStep {
   highlightEdgeIds: string[];
   activeEdgeIds: string[];
   completedEdgeIds: string[];
-  metadata: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  metadata: Record<string, any>;
 }
 
 interface Props {
@@ -53,6 +65,36 @@ interface Props {
   onApply: () => void;
 }
 
+const SPEED_OPTIONS = [
+  { label: '0.5×', ms: 4000 },
+  { label: '1×', ms: 2000 },
+  { label: '2×', ms: 1000 },
+];
+
+// ── Algorithm concept descriptions shown at the top of each panel ─────────────
+const ALGO_CONCEPTS: Record<string, { title: string; how: string; why: string }> = {
+  mst: {
+    title: "Prim's Minimum Spanning Tree",
+    how: 'Grows a tree one road at a time. At each step, picks the cheapest road from the visited set that reaches a new barangay. Uses a min-priority queue sorted by edge weight. Damaged roads get a 2.5× cost penalty. Blocked/flooded roads are excluded entirely.',
+    why: 'Result: the fewest roads needed to keep all reachable barangays connected. Coordinators use this to decide which roads to clear/repair first.',
+  },
+  knapsack: {
+    title: 'Fractional Knapsack (Greedy)',
+    how: 'Computes a value/weight ratio (urgency ÷ distance) for each supply bundle. Sorts all bundles by ratio descending. Fills each truck greedily — takes as much of each bundle as fits. If a bundle is too large, takes the fraction that fits (hence "fractional").',
+    why: 'Result: maximum relief value delivered per kg of fleet capacity. Higher-urgency, closer barangays load first.',
+  },
+  scheduler: {
+    title: 'Earliest Deadline First (EDF)',
+    how: 'Sorts all deployments by deadline ascending; breaks ties by priority descending. Assigns each deployment to the truck lane that becomes free earliest. Computes start + duration vs. deadline to flag late deliveries.',
+    why: 'EDF is provably optimal: no other ordering can satisfy more deadlines with the same number of trucks. The Gantt chart shows exactly which deployments will be late and by how many minutes.',
+  },
+  route: {
+    title: 'A* Pathfinding',
+    how: 'Maintains an open set of nodes to explore. At each step, expands the node with lowest f = g + h, where g = actual cost from start (minutes), h = haversine estimate to target (admissible — never overestimates). Guarantees shortest path when h never overestimates.',
+    why: 'Result: the fastest route right now, accounting for blocked/flooded roads. The heuristic makes it faster than Dijkstra by pruning unlikely directions.',
+  },
+};
+
 export function AlgorithmVisualizer({
   visible,
   onClose,
@@ -64,307 +106,504 @@ export function AlgorithmVisualizer({
 }: Props) {
   const [currentStep, setCurrentStep] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [speedIndex, setSpeedIndex] = useState(1); // default 1× = 2000ms
   const { barangays, roads, trucks } = useOperationStore();
 
-  // Reset steps when visualizer opens/changes
+  // Reset when visualizer opens/changes
   useEffect(() => {
     setCurrentStep(0);
     setIsPlaying(false);
   }, [visible, steps]);
 
-  // Playback simulation
+  // Playback
   useEffect(() => {
-    let interval: any;
-    if (isPlaying && currentStep < steps.length - 1) {
-      interval = setInterval(() => {
-        setCurrentStep((s) => s + 1);
-      }, 2000);
-    } else if (currentStep >= steps.length - 1) {
+    if (!isPlaying) return;
+    if (currentStep >= steps.length - 1) {
       setIsPlaying(false);
+      return;
     }
+    const interval = setInterval(() => {
+      setCurrentStep((s) => {
+        const next = s + 1;
+        if (next >= steps.length - 1) setIsPlaying(false);
+        return next;
+      });
+    }, SPEED_OPTIONS[speedIndex].ms);
     return () => clearInterval(interval);
-  }, [isPlaying, currentStep, steps.length]);
+  }, [isPlaying, currentStep, steps.length, speedIndex]);
 
   if (!visible || steps.length === 0) return null;
 
-  const currentStepData = steps[currentStep];
-  const isMST = title.includes('MST') || title.includes("Prim's");
-  const isKnapsack = title.includes('Knapsack') || title.includes('Supply');
-  const isScheduler = title.includes('Scheduler') || title.includes('Deadline');
-  const isRoute = title.includes('Pathfinding') || title.includes('A*');
+  const step = steps[currentStep];
+  const isFirst = currentStep === 0;
+  const isLast = currentStep >= steps.length - 1;
 
-  // --- Specialized Renderers for Algorithm Data Structures ---
+  const isMST = title.toLowerCase().includes('mst') || title.toLowerCase().includes("prim");
+  const isKnapsack = title.toLowerCase().includes('knapsack') || title.toLowerCase().includes('supply');
+  const isScheduler = title.toLowerCase().includes('scheduler') || title.toLowerCase().includes('deadline');
+  const isRoute = title.toLowerCase().includes('a*') || title.toLowerCase().includes('route');
 
-  // 1. Prim's MST Priority Queue and visited list
+  const algoKey: string = isMST ? 'mst' : isKnapsack ? 'knapsack' : isScheduler ? 'scheduler' : 'route';
+  const concept = ALGO_CONCEPTS[algoKey];
+
+  // Result summary from the last step's metadata
+  const lastStep = steps[steps.length - 1];
+  const resultSummary = (() => {
+    if (isMST) {
+      const m = lastStep.metadata;
+      if (m.reachable != null && m.total != null) {
+        return `${m.reachable} of ${m.total} barangays reachable via ${m.mstEdgeCount ?? '?'} roads${(m.unreachable?.length ?? 0) > 0 ? ` · ${m.unreachableNames?.join(', ')} cut off` : ''}`;
+      }
+    }
+    if (isKnapsack) {
+      const m = lastStep.metadata;
+      return m.overallUtilization != null
+        ? `${m.overallUtilization}% fleet utilization · ${m.totalLoaded ?? '?'} kg loaded`
+        : null;
+    }
+    if (isScheduler) {
+      const m = lastStep.metadata;
+      return m.onTimeCount != null
+        ? `${m.onTimeCount} of ${m.totalDeployments} on time · ${m.lateCount} late`
+        : null;
+    }
+    if (isRoute) {
+      const m = lastStep.metadata;
+      return m.totalMinutes != null
+        ? `${m.totalMinutes} min · ${m.path != null ? (m.path.length - 1) : '?'} hops · ${m.nodesExpanded ?? '?'} nodes expanded`
+        : m.unreachable
+        ? 'No passable route found'
+        : null;
+    }
+    return null;
+  })();
+
+  // ── Panel renderers ─────────────────────────────────────────────────────────
+
   const renderMSTPanel = () => {
-    const visitedSet = new Set(currentStepData.highlightNodeIds || []);
-    const frontierEdgeIds = currentStepData.highlightEdgeIds || [];
-    const completedEdgeIds = currentStepData.completedEdgeIds || [];
+    const queue: {
+      edgeName: string;
+      edgeId: string;
+      weight: number;
+      baseWeight: number;
+      modifier: number;
+      roadClass: string;
+      roadStatus: string;
+      toName: string;
+      willSkip?: boolean;
+    }[] = step.metadata.queueSnapshot ?? [];
 
-    const activeList = [...roads.values()].filter(
-      (r) => r.status !== 'flooded' && r.status !== 'blocked'
-    );
+    const completedIds = new Set<string>(step.completedEdgeIds);
+    const visitedCount: number = step.metadata.visitedCount ?? 0;
+    const totalNodes: number = step.metadata.totalNodes ?? 0;
 
     return (
-      <View style={styles.dataContainer}>
-        <UIText weight="bold" size={14} style={styles.subTitle}>
-          Priority Queue & Frontier Set
+      <View style={styles.panelContainer}>
+        {/* Progress banner */}
+        <View style={styles.progressBanner}>
+          <MonoText size={12} bold color={Colors.success}>
+            {visitedCount}/{totalNodes} BARANGAYS IN NETWORK
+          </MonoText>
+          <View style={styles.progressBarBg}>
+            <View style={[styles.progressBarFill, {
+              width: `${totalNodes > 0 ? (visitedCount / totalNodes) * 100 : 0}%`,
+              backgroundColor: Colors.success,
+            }]} />
+          </View>
+        </View>
+
+        <UIText weight="bold" size={12} color={Colors.textSecondary} style={styles.tableLabel}>
+          PRIORITY QUEUE — MIN-HEAP (CHEAPEST EDGE FIRST)
         </UIText>
-        {activeList.map((road) => {
-          const s = barangays.get(road.sourceId);
-          const t = barangays.get(road.targetId);
-          if (!s || !t) return null;
 
-          const isCompleted = completedEdgeIds.includes(road.id);
-          const isFrontier = frontierEdgeIds.includes(road.id);
+        {queue.length === 0 ? (
+          <UIText size={13} color={Colors.textMuted} style={{ marginTop: Spacing.sm }}>
+            {step.type === 'complete' ? 'Queue exhausted — MST complete.' : 'Queue empty.'}
+          </UIText>
+        ) : (
+          <>
+            {/* Table header */}
+            <View style={styles.tableHeader}>
+              <UIText size={10} weight="bold" color={Colors.textMuted} style={{ flex: 2.5 }}>ROAD</UIText>
+              <MonoText size={10} bold color={Colors.textMuted} style={{ flex: 1, textAlign: 'center' }}>BASE</MonoText>
+              <MonoText size={10} bold color={Colors.textMuted} style={{ flex: 0.8, textAlign: 'center' }}>MOD</MonoText>
+              <MonoText size={10} bold color={Colors.textMuted} style={{ flex: 1, textAlign: 'center' }}>COST</MonoText>
+              <UIText size={10} weight="bold" color={Colors.textMuted} style={{ flex: 1.2, textAlign: 'right' }}>STATUS</UIText>
+            </View>
 
-          let statusText = 'Unvisited';
-          let statusColor: string = Colors.textMuted;
-          let chipStatus: 'default' | 'success' | 'warning' | 'info' = 'default';
+            {queue.slice(0, 8).map((e, idx) => {
+              const isTop = idx === 0;
+              const isDone = completedIds.has(e.edgeId);
+              const willSkip = e.willSkip ?? false;
+              const rowColor = isDone ? Colors.success : isTop ? Colors.accent : willSkip ? Colors.muted : Colors.textPrimary;
 
-          if (isCompleted) {
-            statusText = 'In MST Tree';
-            statusColor = Colors.success;
-            chipStatus = 'success';
-          } else if (isFrontier) {
-            statusText = 'Candidate';
-            statusColor = Colors.accent;
-            chipStatus = 'warning';
-          }
+              let RoadIcon = RoadPassable;
+              if (e.roadStatus === 'damaged') RoadIcon = RoadDamaged;
 
-          let RoadIcon = RoadPassable;
-          if (road.status === 'damaged') RoadIcon = RoadDamaged;
-
-          return (
-            <Card key={road.id} style={[styles.dataCard, isFrontier && styles.activeCard]}>
-              <View style={styles.rowBetween}>
-                <View style={styles.rowAlign}>
-                  <RoadIcon size={20} color={statusColor} />
-                  <UIText size={13} weight="medium" style={{ marginLeft: Spacing.sm }}>
-                    {s.name} → {t.name}
+              return (
+                <View
+                  key={e.edgeId + idx}
+                  style={[
+                    styles.tableRow,
+                    isTop && styles.tableRowActive,
+                    isDone && styles.tableRowDone,
+                  ]}
+                >
+                  <View style={{ flex: 2.5, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <RoadIcon size={14} color={rowColor} />
+                    <UIText size={11} color={rowColor} style={{ flex: 1 }} numberOfLines={1}>
+                      {e.edgeName}
+                    </UIText>
+                  </View>
+                  <MonoText size={11} color={rowColor} style={{ flex: 1, textAlign: 'center' }}>
+                    {e.baseWeight.toFixed(1)}
+                  </MonoText>
+                  <MonoText size={11} color={e.modifier > 1 ? Colors.danger : rowColor} style={{ flex: 0.8, textAlign: 'center' }}>
+                    {e.modifier}×
+                  </MonoText>
+                  <MonoText size={12} bold color={isTop ? Colors.accent : rowColor} style={{ flex: 1, textAlign: 'center' }}>
+                    {e.weight.toFixed(2)}
+                  </MonoText>
+                  <UIText size={10} color={rowColor} style={{ flex: 1.2, textAlign: 'right' }}>
+                    {isDone ? 'IN MST' : isTop ? 'NEXT' : willSkip ? 'SKIP' : 'WAITING'}
                   </UIText>
                 </View>
+              );
+            })}
+            {queue.length > 8 && (
+              <UIText size={11} color={Colors.textMuted} style={{ marginTop: Spacing.xs }}>
+                +{queue.length - 8} more in queue…
+              </UIText>
+            )}
+          </>
+        )}
+      </View>
+    );
+  };
+
+  const renderKnapsackPanel = () => {
+    const allocTable: { truckId: string; loadedKg: number; capacityKg: number; utilizationPct: number }[] =
+      step.metadata.allocationTable ?? [];
+    const rankedBundles: {
+      barangayName: string;
+      supplyType: string;
+      ratio: number;
+      urgencyScore: number;
+      distanceCost: number;
+      weightKg: number;
+      done?: boolean;
+      active?: boolean;
+    }[] = step.metadata.rankedBundles ?? [];
+
+    const truckLabels: Record<string, string> = {};
+    [...useOperationStore.getState().trucks].forEach((t) => {
+      truckLabels[t.id] = t.label;
+    });
+
+    const getSupplyIcon = (type: string) => {
+      switch (type) {
+        case 'food': return SupplyFood;
+        case 'water': return SupplyWater;
+        case 'medical': return SupplyMedical;
+        case 'rescue': return SupplyRescue;
+        default: return SupplyFood;
+      }
+    };
+
+    return (
+      <View style={styles.panelContainer}>
+        {/* Truck allocation bars */}
+        <UIText weight="bold" size={12} color={Colors.textSecondary} style={styles.tableLabel}>
+          FLEET CARGO ALLOCATION
+        </UIText>
+        {allocTable.map((alloc, idx) => {
+          const isActive = idx === (step.metadata.truckIndex ?? -1);
+          return (
+            <Card key={alloc.truckId} style={[styles.dataCard, isActive && styles.activeCard]}>
+              <View style={styles.rowBetween}>
                 <View style={styles.rowAlign}>
-                  <MonoText size={12} color={Colors.textSecondary} style={{ marginRight: Spacing.md }}>
-                    {(road.distanceKm * (road.status === 'damaged' ? 2.5 : 1)).toFixed(1)} km cost
-                  </MonoText>
-                  <StatusChip
-                    label={statusText}
-                    status={chipStatus}
-                    icon={
-                      isCompleted ? (
-                        <RoadPassable size={12} color={Colors.success} />
-                      ) : isFrontier ? (
-                        <RoadDamaged size={12} color={Colors.accent} />
-                      ) : (
-                        <RoadBlocked size={12} color={Colors.textMuted} />
-                      )
-                    }
-                  />
+                  {alloc.utilizationPct >= 80 ? (
+                    <TruckLoaded size={22} color={isActive ? Colors.accent : Colors.success} />
+                  ) : alloc.utilizationPct > 0 ? (
+                    <TruckEnRoute size={22} color={isActive ? Colors.accent : Colors.textPrimary} />
+                  ) : (
+                    <TruckIdle size={22} color={Colors.muted} />
+                  )}
+                  <UIText size={13} weight="medium" style={{ marginLeft: Spacing.sm }}>
+                    {truckLabels[alloc.truckId] ?? alloc.truckId}
+                  </UIText>
                 </View>
+                <MonoText size={12} bold color={isActive ? Colors.accent : alloc.utilizationPct >= 80 ? Colors.success : Colors.textPrimary}>
+                  {alloc.loadedKg.toFixed(0)} / {alloc.capacityKg} kg
+                </MonoText>
               </View>
+              <View style={styles.progressBarBg}>
+                <View style={[styles.progressBarFill, {
+                  width: `${alloc.utilizationPct}%`,
+                  backgroundColor: isActive ? Colors.accent : alloc.utilizationPct >= 80 ? Colors.success : Colors.info,
+                }]} />
+              </View>
+              <MonoText size={10} color={Colors.textMuted} style={{ marginTop: 2 }}>
+                {alloc.utilizationPct.toFixed(1)}% full
+              </MonoText>
             </Card>
+          );
+        })}
+
+        {/* Ranked bundles */}
+        <UIText weight="bold" size={12} color={Colors.textSecondary} style={[styles.tableLabel, { marginTop: Spacing.md }]}>
+          SUPPLY BUNDLES — SORTED BY URGENCY ÷ DISTANCE RATIO
+        </UIText>
+        <View style={styles.tableHeader}>
+          <UIText size={10} weight="bold" color={Colors.textMuted} style={{ flex: 2 }}>BARANGAY / SUPPLY</UIText>
+          <MonoText size={10} bold color={Colors.textMuted} style={{ flex: 1, textAlign: 'center' }}>URG</MonoText>
+          <MonoText size={10} bold color={Colors.textMuted} style={{ flex: 1, textAlign: 'center' }}>DIST</MonoText>
+          <MonoText size={10} bold color={Colors.textMuted} style={{ flex: 1, textAlign: 'right' }}>RATIO</MonoText>
+        </View>
+        {rankedBundles.slice(0, 8).map((b, idx) => {
+          const SupIcon = getSupplyIcon(b.supplyType);
+          const rowColor = b.active ? Colors.accent : b.done ? Colors.success : Colors.textMuted;
+          return (
+            <View key={`${b.barangayName}-${b.supplyType}-${idx}`}
+              style={[styles.tableRow, b.active && styles.tableRowActive, b.done && !b.active && styles.tableRowDone]}
+            >
+              <View style={{ flex: 2, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <SupIcon size={14} color={rowColor} />
+                <UIText size={11} color={rowColor} numberOfLines={1} style={{ flex: 1 }}>
+                  {b.barangayName}
+                </UIText>
+              </View>
+              <MonoText size={11} color={rowColor} style={{ flex: 1, textAlign: 'center' }}>{b.urgencyScore}</MonoText>
+              <MonoText size={11} color={rowColor} style={{ flex: 1, textAlign: 'center' }}>{b.distanceCost.toFixed(1)}</MonoText>
+              <MonoText size={12} bold color={b.active ? Colors.accent : rowColor} style={{ flex: 1, textAlign: 'right' }}>
+                {b.ratio.toFixed(2)}
+              </MonoText>
+            </View>
           );
         })}
       </View>
     );
   };
 
-  // 2. Fractional Knapsack allocation table
-  const renderKnapsackPanel = () => {
-    const meta = currentStepData.metadata || {};
-    const currentBundle = meta.bundle;
-    const activeTruckIndex = meta.truckIndex;
+  const renderSchedulerPanel = () => {
+    const schedule: {
+      slot: number;
+      truckLane: number;
+      barangayId: string;
+      startFormatted: string;
+      endFormatted: string;
+      deadlineFormatted: string;
+      onTime: boolean;
+      priority: number;
+      minutesUntilDeadline: number;
+    }[] = step.metadata.scheduleBuilt ?? [];
+
+    const rankedList: {
+      rank: number;
+      barangayId: string;
+      deadlineFormatted: string;
+      minutesUntilDeadline: number;
+      priority: number;
+      estimatedDurationMin: number;
+      onTime: boolean | null;
+    }[] = step.metadata.rankedList ?? [];
+
+    const onTimeCount: number = step.metadata.onTimeCount ?? 0;
+    const lateCount: number = step.metadata.lateCount ?? 0;
 
     return (
-      <View style={styles.dataContainer}>
-        {/* Active bundle banner */}
-        {currentBundle && (
-          <Card style={[styles.dataCard, styles.activeCard, { marginBottom: Spacing.xl }]}>
-            <UIText weight="bold" size={14} color={Colors.accent} style={{ marginBottom: Spacing.sm }}>
-              EVALUATING SUPPLY BUNDLE
-            </UIText>
-            <View style={styles.rowBetween}>
-              <View style={styles.rowAlign}>
-                {currentBundle.supplyType === 'food' && <SupplyFood size={20} color={Colors.accent} />}
-                {currentBundle.supplyType === 'water' && <SupplyWater size={20} color={Colors.accent} />}
-                {currentBundle.supplyType === 'medical' && <SupplyMedical size={20} color={Colors.accent} />}
-                {currentBundle.supplyType === 'rescue' && <SupplyRescue size={20} color={Colors.accent} />}
-                <UIText size={14} weight="medium" style={{ marginLeft: Spacing.sm }}>
-                  {currentBundle.barangayName} — {currentBundle.supplyType.toUpperCase()}
-                </UIText>
+      <View style={styles.panelContainer}>
+        {/* Summary bar */}
+        {(onTimeCount + lateCount) > 0 && (
+          <View style={styles.rowBetween}>
+            <View style={[styles.summaryBadge, { backgroundColor: 'rgba(46,204,113,0.15)', borderColor: Colors.success }]}>
+              <MonoText size={12} bold color={Colors.success}>{onTimeCount} ON TIME</MonoText>
+            </View>
+            {lateCount > 0 && (
+              <View style={[styles.summaryBadge, { backgroundColor: 'rgba(231,76,60,0.15)', borderColor: Colors.danger }]}>
+                <MonoText size={12} bold color={Colors.danger}>{lateCount} LATE</MonoText>
               </View>
-              <MonoText size={13} bold color={Colors.accent}>
-                Ratio: {currentBundle.ratio.toFixed(2)}
+            )}
+          </View>
+        )}
+
+        {/* EDF sorted list */}
+        <UIText weight="bold" size={12} color={Colors.textSecondary} style={styles.tableLabel}>
+          DEPLOYMENT QUEUE — EARLIEST DEADLINE FIRST
+        </UIText>
+        <View style={styles.tableHeader}>
+          <MonoText size={10} bold color={Colors.textMuted} style={{ width: 24 }}>#</MonoText>
+          <UIText size={10} weight="bold" color={Colors.textMuted} style={{ flex: 2 }}>BARANGAY</UIText>
+          <MonoText size={10} bold color={Colors.textMuted} style={{ flex: 1.2, textAlign: 'center' }}>DEADLINE</MonoText>
+          <MonoText size={10} bold color={Colors.textMuted} style={{ flex: 0.8, textAlign: 'center' }}>PRIO</MonoText>
+          <UIText size={10} weight="bold" color={Colors.textMuted} style={{ flex: 1, textAlign: 'right' }}>STATUS</UIText>
+        </View>
+        {rankedList.map((r) => {
+          const isActive = step.metadata.deployment?.barangayId === r.barangayId;
+          const rowColor = isActive ? Colors.accent
+            : r.onTime === true ? Colors.success
+            : r.onTime === false ? Colors.danger
+            : Colors.textMuted;
+
+          return (
+            <View key={r.barangayId + r.rank}
+              style={[styles.tableRow, isActive && styles.tableRowActive]}
+            >
+              <MonoText size={11} color={rowColor} style={{ width: 24 }}>{r.rank}</MonoText>
+              <UIText size={11} color={rowColor} style={{ flex: 2 }} numberOfLines={1}>{r.barangayId}</UIText>
+              <MonoText size={10} color={rowColor} style={{ flex: 1.2, textAlign: 'center' }}>
+                {r.deadlineFormatted}
               </MonoText>
+              <MonoText size={11} bold color={rowColor} style={{ flex: 0.8, textAlign: 'center' }}>
+                {r.priority}/5
+              </MonoText>
+              <UIText size={10} weight="bold" color={rowColor} style={{ flex: 1, textAlign: 'right' }}>
+                {r.onTime === null ? 'QUEUED' : r.onTime ? 'ON TIME' : 'LATE'}
+              </UIText>
+            </View>
+          );
+        })}
+
+        {/* Gantt chart — simple bar visualization */}
+        {schedule.length > 0 && (
+          <>
+            <UIText weight="bold" size={12} color={Colors.textSecondary} style={[styles.tableLabel, { marginTop: Spacing.md }]}>
+              GANTT CHART
+            </UIText>
+            {schedule.map((s) => (
+              <View key={s.slot} style={[styles.ganttRow]}>
+                <View style={[styles.rowAlign, { width: 80 }]}>
+                  <TruckEnRoute size={14} color={s.onTime ? Colors.success : Colors.danger} />
+                  <MonoText size={10} color={Colors.textSecondary} style={{ marginLeft: 4 }}>
+                    L{s.truckLane}
+                  </MonoText>
+                </View>
+                <UIText size={11} color={s.onTime ? Colors.success : Colors.danger} numberOfLines={1} style={{ flex: 1 }}>
+                  {s.barangayId}
+                </UIText>
+                <View style={[styles.ganttBarBg, { flex: 2 }]}>
+                  <View style={[
+                    styles.ganttBarFill,
+                    { backgroundColor: s.onTime ? Colors.success : Colors.danger, width: '100%' }
+                  ]} />
+                </View>
+                <MonoText size={10} color={s.onTime ? Colors.success : Colors.danger} style={{ marginLeft: 6 }}>
+                  {s.onTime ? 'OK' : 'LATE'}
+                </MonoText>
+              </View>
+            ))}
+          </>
+        )}
+      </View>
+    );
+  };
+
+  const renderAStarPanel = () => {
+    const openSetSnapshot: {
+      nodeId: string;
+      nodeName: string;
+      g: number | null;
+      h: number | null;
+      f: number | null;
+      state: 'expanding' | 'open' | 'closed' | 'unvisited';
+    }[] = step.metadata.openSetSnapshot ?? [];
+
+    const expandedCount: number = step.metadata.expandedCount ?? 0;
+    const currentG: number | null = step.metadata.g ?? null;
+    const currentH: number | null = step.metadata.h ?? null;
+    const currentF: number | null = step.metadata.f ?? null;
+
+    // Sort: expanding first, then open, then closed, then unvisited
+    const stateOrder: Record<string, number> = { expanding: 0, open: 1, closed: 2, unvisited: 3 };
+    const sorted = [...openSetSnapshot].sort((a, b) => stateOrder[a.state] - stateOrder[b.state]);
+
+    return (
+      <View style={styles.panelContainer}>
+        {/* Active node details */}
+        {currentG !== null && (
+          <Card style={[styles.dataCard, styles.activeCard]}>
+            <UIText size={11} weight="bold" color={Colors.accent} style={{ marginBottom: 6 }}>
+              EXPANDING NODE
+            </UIText>
+            <View style={styles.scoreRow}>
+              <View style={styles.scoreBox}>
+                <MonoText size={20} bold color={Colors.success}>{currentG}</MonoText>
+                <UIText size={10} color={Colors.textMuted}>g — cost from start (min)</UIText>
+              </View>
+              <View style={styles.scorePlus}>
+                <UIText size={18} color={Colors.textMuted}>+</UIText>
+              </View>
+              <View style={styles.scoreBox}>
+                <MonoText size={20} bold color={Colors.info}>{currentH}</MonoText>
+                <UIText size={10} color={Colors.textMuted}>h — haversine estimate (min)</UIText>
+              </View>
+              <View style={styles.scorePlus}>
+                <UIText size={18} color={Colors.textMuted}>=</UIText>
+              </View>
+              <View style={styles.scoreBox}>
+                <MonoText size={20} bold color={Colors.accent}>{currentF}</MonoText>
+                <UIText size={10} color={Colors.textMuted}>f = total estimate (min)</UIText>
+              </View>
             </View>
           </Card>
         )}
 
-        <UIText weight="bold" size={14} style={styles.subTitle}>
-          Fleet Cargo Allocations
+        <UIText size={11} color={Colors.textMuted} style={{ marginBottom: Spacing.xs }}>
+          {expandedCount} node{expandedCount !== 1 ? 's' : ''} expanded so far
         </UIText>
-        {trucks.map((t, idx) => {
-          const isActive = idx === activeTruckIndex;
-          const progress = currentStep === 0 ? 0 : currentStep === steps.length - 1 ? 1 : idx <= activeTruckIndex ? 0.8 : 0.3;
 
-          return (
-            <Card key={t.id} style={[styles.dataCard, isActive && styles.activeCard]}>
-              <View style={styles.rowBetween}>
-                <View style={styles.rowAlign}>
-                  {isActive ? (
-                    <TruckEnRoute size={24} color={Colors.accent} />
-                  ) : progress > 0.7 ? (
-                    <TruckLoaded size={24} color={Colors.success} />
-                  ) : (
-                    <TruckIdle size={24} color={Colors.textMuted} />
-                  )}
-                  <UIText size={13} weight="medium" style={{ marginLeft: Spacing.sm }}>
-                    {t.label}
-                  </UIText>
-                </View>
-                <MonoText size={12} color={Colors.textSecondary}>
-                  {(progress * 100).toFixed(0)}% full
-                </MonoText>
-              </View>
-              {/* Progress bar container */}
-              <View style={styles.progressBarBg}>
-                <View style={[styles.progressBarFill, { width: `${progress * 100}%`, backgroundColor: isActive ? Colors.accent : Colors.success }]} />
-              </View>
-            </Card>
-          );
-        })}
-      </View>
-    );
-  };
-
-  // 3. Task Scheduler Gantt chart
-  const renderSchedulerPanel = () => {
-    const meta = currentStepData.metadata || {};
-    const activeDep = meta.deployment;
-
-    const activeList = [...barangays.values()].filter((b) => b.urgencyScore > 20);
-
-    return (
-      <View style={styles.dataContainer}>
-        <UIText weight="bold" size={14} style={styles.subTitle}>
-          Deployment Timeline Gantt Chart
-        </UIText>
-        {activeList.map((b, idx) => {
-          const isActive = activeDep?.barangayId === b.id;
-          const isLate = b.urgencyScore > 85;
-          const durationPct = 30 + idx * 12;
-
-          return (
-            <Card key={b.id} style={[styles.dataCard, isActive && styles.activeCard]}>
-              <View style={styles.rowBetween}>
-                <View style={styles.rowAlign}>
-                  <BarangayNode size={20} color={isActive ? Colors.accent : isLate ? Colors.danger : Colors.success} />
-                  <UIText size={13} weight="medium" style={{ marginLeft: Spacing.sm }}>
-                    {b.name}
-                  </UIText>
-                </View>
-                <View style={styles.rowAlign}>
-                  <MonoText size={11} color={Colors.textSecondary} style={{ marginRight: Spacing.sm }}>
-                    P{Math.min(5, Math.ceil(b.urgencyScore / 20))}/5
-                  </MonoText>
-                  <StatusChip
-                    label={isLate ? 'LATE' : 'ON TIME'}
-                    status={isLate ? 'danger' : 'success'}
-                    icon={<BarangayNode size={12} color={isLate ? Colors.danger : Colors.success} />}
-                  />
-                </View>
-              </View>
-              {/* Timeline bar */}
-              <View style={styles.progressBarBg}>
-                <View
-                  style={[
-                    styles.progressBarFill,
-                    {
-                      width: `${durationPct}%`,
-                      backgroundColor: isLate ? Colors.danger : Colors.success,
-                    },
-                  ]}
-                />
-              </View>
-            </Card>
-          );
-        })}
-      </View>
-    );
-  };
-
-  // 4. A* Pathfinding Node Table
-  const renderAStarPanel = () => {
-    const meta = currentStepData.metadata || {};
-    const activeNodeId = meta.node;
-    const closedNodeIds = currentStepData.activeEdgeIds || [];
-
-    return (
-      <View style={styles.dataContainer}>
-        <UIText weight="bold" size={14} style={styles.subTitle}>
-          A* Node Score Evaluation Table
+        {/* Node table */}
+        <UIText weight="bold" size={12} color={Colors.textSecondary} style={styles.tableLabel}>
+          OPEN / CLOSED SET TABLE
         </UIText>
         <View style={styles.tableHeader}>
-          <UIText size={11} weight="bold" color={Colors.textSecondary} style={styles.tableColName}>BARANGAY</UIText>
-          <MonoText size={11} bold color={Colors.textSecondary} style={styles.tableColVal}>G</MonoText>
-          <MonoText size={11} bold color={Colors.textSecondary} style={styles.tableColVal}>H</MonoText>
-          <MonoText size={11} bold color={Colors.textSecondary} style={styles.tableColVal}>F</MonoText>
-          <UIText size={11} weight="bold" color={Colors.textSecondary} style={styles.tableColTag}>STATE</UIText>
+          <UIText size={10} weight="bold" color={Colors.textMuted} style={{ flex: 2 }}>BARANGAY</UIText>
+          <MonoText size={10} bold color={Colors.success} style={{ flex: 0.7, textAlign: 'center' }}>g</MonoText>
+          <MonoText size={10} bold color={Colors.info} style={{ flex: 0.7, textAlign: 'center' }}>h</MonoText>
+          <MonoText size={10} bold color={Colors.accent} style={{ flex: 0.7, textAlign: 'center' }}>f</MonoText>
+          <UIText size={10} weight="bold" color={Colors.textMuted} style={{ flex: 1.4, textAlign: 'right' }}>STATE</UIText>
         </View>
 
-        {[...barangays.values()].map((b) => {
-          const isActive = b.id === activeNodeId;
-          const isClosed = closedNodeIds.includes(b.id);
-          const inOpenSet = currentStep > 0 && !isClosed && b.urgencyScore > 40;
+        {sorted.map((node) => {
+          const stateColor =
+            node.state === 'expanding' ? Colors.accent
+            : node.state === 'open' ? Colors.info
+            : node.state === 'closed' ? Colors.success
+            : Colors.textMuted;
 
-          let stateLabel = 'Unexpanded';
-          let stateStatus: 'default' | 'success' | 'warning' | 'info' = 'default';
-          let color: string = Colors.textMuted;
-
-          if (isActive) {
-            stateLabel = 'Expanding';
-            stateStatus = 'warning';
-            color = Colors.accent;
-          } else if (isClosed) {
-            stateLabel = 'Closed Set';
-            stateStatus = 'success';
-            color = Colors.success;
-          } else if (inOpenSet) {
-            stateLabel = 'Open Set';
-            stateStatus = 'info';
-            color = Colors.info;
-          }
-
-          // Mock scores derived logically for display matching A* path
-          const gVal = isClosed ? 12 + b.urgencyScore / 10 : isActive ? meta.g : 0;
-          const hVal = isClosed ? 8 : isActive ? meta.h : 0;
-          const fVal = gVal + hVal;
+          const stateLabel =
+            node.state === 'expanding' ? 'EXPANDING'
+            : node.state === 'open' ? 'OPEN SET'
+            : node.state === 'closed' ? 'CLOSED'
+            : 'UNVISITED';
 
           return (
-            <View key={b.id} style={[styles.tableRow, isActive && styles.activeRowBackground]}>
-              <View style={[styles.rowAlign, styles.tableColName]}>
-                <BarangayNode size={16} color={color} />
-                <UIText size={13} style={{ marginLeft: Spacing.sm, color: isActive ? Colors.accent : Colors.textPrimary }}>
-                  {b.name}
+            <View
+              key={node.nodeId}
+              style={[
+                styles.tableRow,
+                node.state === 'expanding' && styles.tableRowActive,
+                node.state === 'closed' && styles.tableRowDone,
+              ]}
+            >
+              <View style={{ flex: 2, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <BarangayNode size={14} color={stateColor} />
+                <UIText size={11} color={stateColor} numberOfLines={1} style={{ flex: 1 }}>
+                  {node.nodeName}
                 </UIText>
               </View>
-              <MonoText size={12} color={isActive ? Colors.accent : Colors.textPrimary} style={styles.tableColVal}>
-                {fVal > 0 ? gVal.toFixed(1) : '-'}
+              <MonoText size={11} color={Colors.success} style={{ flex: 0.7, textAlign: 'center' }}>
+                {node.g !== null ? node.g : '–'}
               </MonoText>
-              <MonoText size={12} color={isActive ? Colors.accent : Colors.textPrimary} style={styles.tableColVal}>
-                {fVal > 0 ? hVal.toFixed(1) : '-'}
+              <MonoText size={11} color={Colors.info} style={{ flex: 0.7, textAlign: 'center' }}>
+                {node.h !== null ? node.h : '–'}
               </MonoText>
-              <MonoText size={12} color={isActive ? Colors.accent : Colors.textPrimary} style={styles.tableColVal}>
-                {fVal > 0 ? fVal.toFixed(1) : '-'}
+              <MonoText size={12} bold color={node.state === 'expanding' ? Colors.accent : (node.f !== null ? Colors.textPrimary : Colors.textMuted)} style={{ flex: 0.7, textAlign: 'center' }}>
+                {node.f !== null ? node.f : '–'}
               </MonoText>
-              <View style={styles.tableColTag}>
-                <StatusChip
-                  label={stateLabel}
-                  status={stateStatus}
-                  icon={<BarangayNode size={12} color={color} />}
-                />
-              </View>
+              <UIText size={10} weight="bold" color={stateColor} style={{ flex: 1.4, textAlign: 'right' }}>
+                {stateLabel}
+              </UIText>
             </View>
           );
         })}
@@ -375,33 +614,52 @@ export function AlgorithmVisualizer({
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="formSheet">
       <SafeAreaView style={styles.container}>
-        {/* Header */}
+        {/* ── Header ── */}
         <View style={styles.header}>
           <View style={styles.titleRow}>
             {icon}
-            <UIText weight="bold" size={18} style={styles.title}>
-              {title}
-            </UIText>
+            <UIText weight="bold" size={18} style={styles.title}>{title}</UIText>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
               <CloseIcon size={24} color={Colors.textSecondary} />
             </TouchableOpacity>
           </View>
-          <UIText size={13} color={Colors.textSecondary} style={styles.desc}>
-            {description}
+          <UIText size={13} color={Colors.textSecondary} style={styles.desc}>{description}</UIText>
+          {resultSummary && (
+            <View style={styles.resultBanner}>
+              <MonoText size={12} bold color={Colors.accent}>{resultSummary.toUpperCase()}</MonoText>
+            </View>
+          )}
+        </View>
+
+        {/* ── Algorithm Concept Card ── */}
+        <View style={styles.conceptCard}>
+          <UIText size={11} weight="bold" color={Colors.textSecondary} style={{ marginBottom: 4 }}>
+            HOW IT WORKS
+          </UIText>
+          <UIText size={12} color={Colors.textPrimary} style={{ lineHeight: 17, marginBottom: 6 }}>
+            {concept.how}
+          </UIText>
+          <UIText size={11} color={Colors.accent} style={{ lineHeight: 15 }}>
+            {concept.why}
           </UIText>
         </View>
 
-        {/* Step Explanation Banner */}
+        {/* ── Step Explanation ── */}
         <View style={styles.explanationBanner}>
-          <MonoText size={11} bold color={Colors.accent} style={styles.stepCounter}>
-            STEP {currentStep + 1} OF {steps.length}
-          </MonoText>
-          <UIText size={14} style={styles.stepLabel}>
-            {currentStepData.label}
+          <View style={styles.rowBetween}>
+            <MonoText size={10} bold color={Colors.accent}>
+              STEP {currentStep + 1} / {steps.length}
+            </MonoText>
+            <View style={styles.stepTypePill}>
+              <MonoText size={10} color={Colors.textMuted}>{step.type.toUpperCase()}</MonoText>
+            </View>
+          </View>
+          <UIText size={14} style={[styles.stepLabel, { marginTop: Spacing.xs }]}>
+            {step.label}
           </UIText>
         </View>
 
-        {/* Dynamic Panels */}
+        {/* ── Data Panel (scrollable) ── */}
         <ScrollView style={styles.content} contentContainerStyle={styles.scrollContent}>
           {isMST && renderMSTPanel()}
           {isKnapsack && renderKnapsackPanel()}
@@ -409,50 +667,58 @@ export function AlgorithmVisualizer({
           {isRoute && renderAStarPanel()}
         </ScrollView>
 
-        {/* Footer & Playback Controls */}
+        {/* ── Footer: Playback + Apply ── */}
         <View style={styles.footer}>
-          <View style={styles.playbackControls}>
+          <View style={styles.playbackRow}>
+            {/* Step back */}
             <TouchableOpacity
-              onPress={() => {
-                setIsPlaying(false);
-                setCurrentStep((s) => Math.max(0, s - 1));
-              }}
+              onPress={() => { setIsPlaying(false); setCurrentStep((s) => Math.max(0, s - 1)); }}
               style={styles.iconBtn}
-              disabled={currentStep === 0}
+              disabled={isFirst}
             >
-              <StepBack size={28} color={currentStep === 0 ? Colors.muted : Colors.textPrimary} />
+              <StepBack size={28} color={isFirst ? Colors.muted : Colors.textPrimary} />
             </TouchableOpacity>
 
+            {/* Play / Pause */}
             <TouchableOpacity
               onPress={() => setIsPlaying(!isPlaying)}
               style={styles.iconBtn}
-              disabled={currentStep >= steps.length - 1}
+              disabled={isLast}
             >
-              {isPlaying ? (
-                <PausePlayback size={36} color={Colors.accent} />
-              ) : (
-                <PlayStep size={36} color={currentStep >= steps.length - 1 ? Colors.muted : Colors.textPrimary} />
-              )}
+              {isPlaying
+                ? <PausePlayback size={36} color={Colors.accent} />
+                : <PlayStep size={36} color={isLast ? Colors.muted : Colors.textPrimary} />
+              }
             </TouchableOpacity>
 
+            {/* Step forward */}
             <TouchableOpacity
-              onPress={() => {
-                setIsPlaying(false);
-                setCurrentStep((s) => Math.min(steps.length - 1, s + 1));
-              }}
+              onPress={() => { setIsPlaying(false); setCurrentStep((s) => Math.min(steps.length - 1, s + 1)); }}
               style={styles.iconBtn}
-              disabled={currentStep >= steps.length - 1}
+              disabled={isLast}
             >
-              <StepForward size={28} color={currentStep >= steps.length - 1 ? Colors.muted : Colors.textPrimary} />
+              <StepForward size={28} color={isLast ? Colors.muted : Colors.textPrimary} />
             </TouchableOpacity>
+
+            {/* Speed selector */}
+            <View style={styles.speedSelector}>
+              {SPEED_OPTIONS.map((opt, idx) => (
+                <TouchableOpacity
+                  key={opt.label}
+                  style={[styles.speedBtn, idx === speedIndex && styles.speedBtnActive]}
+                  onPress={() => setSpeedIndex(idx)}
+                >
+                  <MonoText size={11} bold color={idx === speedIndex ? Colors.bg : Colors.textSecondary}>
+                    {opt.label}
+                  </MonoText>
+                </TouchableOpacity>
+              ))}
+            </View>
           </View>
 
           <Button
             label="Apply to Map"
-            onPress={() => {
-              onApply();
-              onClose();
-            }}
+            onPress={() => { onApply(); onClose(); }}
             icon={icon}
             style={styles.applyBtn}
           />
@@ -490,19 +756,41 @@ const styles = StyleSheet.create({
   },
   desc: {
     lineHeight: 18,
+    marginBottom: Spacing.sm,
+  },
+  resultBanner: {
+    marginTop: Spacing.xs,
+    backgroundColor: 'rgba(232, 184, 75, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(232, 184, 75, 0.3)',
+    borderRadius: 8,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 6,
+    alignSelf: 'flex-start',
+  },
+  conceptCard: {
+    backgroundColor: Colors.surface,
+    borderBottomWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.md,
   },
   explanationBanner: {
-    backgroundColor: Colors.surface,
+    backgroundColor: Colors.bg,
     paddingHorizontal: Spacing.lg,
     paddingVertical: Spacing.md,
     borderBottomWidth: 1,
     borderColor: Colors.border,
   },
-  stepCounter: {
-    marginBottom: Spacing.xs,
-  },
   stepLabel: {
     lineHeight: 20,
+    color: Colors.textPrimary,
+  },
+  stepTypePill: {
+    backgroundColor: Colors.surfaceRaised,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 2,
+    borderRadius: 8,
   },
   content: {
     flex: 1,
@@ -511,13 +799,50 @@ const styles = StyleSheet.create({
     padding: Spacing.lg,
     paddingBottom: Spacing.xxl * 2,
   },
-  dataContainer: {
+  panelContainer: {
     flex: 1,
   },
-  subTitle: {
-    color: Colors.textSecondary,
+  progressBanner: {
     marginBottom: Spacing.md,
+  },
+  tableLabel: {
+    marginBottom: Spacing.xs,
     textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  tableHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
+    borderBottomWidth: 1,
+    borderColor: Colors.border,
+    marginBottom: 4,
+  },
+  tableRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 7,
+    paddingHorizontal: Spacing.sm,
+    borderBottomWidth: 1,
+    borderColor: Colors.border,
+  },
+  tableRowActive: {
+    backgroundColor: 'rgba(232, 184, 75, 0.08)',
+    borderColor: Colors.accent,
+    borderRadius: 6,
+  },
+  tableRowDone: {
+    opacity: 0.6,
+  },
+  rowBetween: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  rowAlign: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   dataCard: {
     padding: Spacing.md,
@@ -529,25 +854,65 @@ const styles = StyleSheet.create({
     borderColor: Colors.accent,
     backgroundColor: 'rgba(232, 184, 75, 0.05)',
   },
-  rowBetween: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  rowAlign: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
   progressBarBg: {
     height: 4,
     backgroundColor: Colors.border,
     borderRadius: 2,
-    marginTop: Spacing.md,
+    marginTop: Spacing.sm,
     overflow: 'hidden',
   },
   progressBarFill: {
     height: '100%',
     borderRadius: 2,
+  },
+  summaryBadge: {
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 6,
+    borderRadius: 20,
+    borderWidth: 1,
+  },
+  scoreRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    marginTop: 4,
+  },
+  scoreBox: {
+    alignItems: 'center',
+    flex: 1,
+  },
+  scorePlus: {
+    alignItems: 'center',
+    paddingHorizontal: 4,
+  },
+  ganttRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 5,
+    gap: Spacing.xs,
+  },
+  ganttBarBg: {
+    height: 12,
+    backgroundColor: Colors.border,
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  ganttBarFill: {
+    height: '100%',
+    borderRadius: 4,
+  },
+  footer: {
+    padding: Spacing.lg,
+    borderTopWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: Colors.surfaceRaised,
+  },
+  playbackRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: Spacing.md,
+    gap: Spacing.md,
   },
   iconBtn: {
     padding: Spacing.xs,
@@ -556,54 +921,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  footer: {
-    padding: Spacing.lg,
-    borderTopWidth: 1,
-    borderColor: Colors.border,
-    backgroundColor: Colors.surfaceRaised,
-  },
-  playbackControls: {
+  speedSelector: {
     flexDirection: 'row',
-    justifyContent: 'center',
+    backgroundColor: Colors.surface,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    overflow: 'hidden',
+    marginLeft: Spacing.sm,
+  },
+  speedBtn: {
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
     alignItems: 'center',
-    marginBottom: Spacing.md,
-    gap: Spacing.xl,
+    justifyContent: 'center',
+    minWidth: 40,
+  },
+  speedBtnActive: {
+    backgroundColor: Colors.accent,
   },
   applyBtn: {
     width: '100%',
-  },
-
-  // A* Table Styles
-  tableHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: Spacing.xs,
-    paddingHorizontal: Spacing.sm,
-    borderBottomWidth: 1,
-    borderColor: Colors.border,
-    marginBottom: Spacing.sm,
-  },
-  tableRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: Spacing.sm,
-    paddingHorizontal: Spacing.sm,
-    borderBottomWidth: 1,
-    borderColor: Colors.border,
-  },
-  activeRowBackground: {
-    backgroundColor: 'rgba(232, 184, 75, 0.05)',
-    borderColor: Colors.accent,
-  },
-  tableColName: {
-    flex: 2.2,
-  },
-  tableColVal: {
-    flex: 0.8,
-    textAlign: 'center',
-  },
-  tableColTag: {
-    flex: 1.8,
-    alignItems: 'flex-end',
   },
 });

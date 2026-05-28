@@ -34,7 +34,7 @@ export default function LoginScreen() {
             Disaster Relief Coordination Platform
           </UIText>
           <View style={styles.badge}>
-            <MonoText size={12} color={Colors.accent}>v1.0 • EASTERN SAMAR LGU</MonoText>
+            <MonoText size={12} color={Colors.accent}>v1.0 • MANILA CITY LGU</MonoText>
           </View>
         </View>
 
