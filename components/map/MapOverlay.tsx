@@ -5,23 +5,24 @@ import { useOperationStore } from '@/stores/useOperationStore';
 import { Colors } from '@/constants/colors';
 import { Typography } from '@/constants/typography';
 import { BarangayNode, RoadEdge } from '@/types';
-// For demo, we just use a static coordinate mapping function to SVG space
-// In a real app with react-native-maps, we'd use MapView's projection functions.
+interface Props {
+  region?: {
+    latitude: number;
+    longitude: number;
+    latitudeDelta: number;
+    longitudeDelta: number;
+  };
+  dimensions?: {
+    width: number;
+    height: number;
+  };
+}
 
-const MAP_WIDTH = 400;
-const MAP_HEIGHT = 600;
-
-// Simple coordinate normalization for our demo bounds
-const normalizeLat = (lat: number) => {
-  const minLat = 11.58;
-  const maxLat = 11.64;
-  return MAP_HEIGHT - ((lat - minLat) / (maxLat - minLat)) * MAP_HEIGHT;
-};
-
-const normalizeLng = (lng: number) => {
-  const minLng = 125.40;
-  const maxLng = 125.46;
-  return ((lng - minLng) / (maxLng - minLng)) * MAP_WIDTH;
+const DEFAULT_REGION = {
+  latitude: 14.5995,
+  longitude: 120.9842,
+  latitudeDelta: 0.1,
+  longitudeDelta: 0.1,
 };
 
 // Hexagon path generator
@@ -34,8 +35,21 @@ const getHexagonPath = (cx: number, cy: number, r: number) => {
   return path + ' Z';
 };
 
-export function MapOverlay() {
+export function MapOverlay({ region, dimensions }: Props) {
   const { barangays, roads, mstResult, routeResult } = useOperationStore();
+
+  const activeRegion = region || DEFAULT_REGION;
+  const { width, height } = dimensions || { width: 400, height: 600 };
+
+  const normalizeLat = (lat: number) => {
+    const minLat = activeRegion.latitude - activeRegion.latitudeDelta / 2;
+    return height - ((lat - minLat) / activeRegion.latitudeDelta) * height;
+  };
+
+  const normalizeLng = (lng: number) => {
+    const minLng = activeRegion.longitude - activeRegion.longitudeDelta / 2;
+    return ((lng - minLng) / activeRegion.longitudeDelta) * width;
+  };
 
   const getRoadColor = (status: string) => {
     switch (status) {
@@ -54,9 +68,10 @@ export function MapOverlay() {
     }
   };
 
-  const getBorderColor = (status: string) => {
-    // simplified status logic for border
-    return Colors.border;
+  const getBorderColor = (level: string) => {
+    if (level === 'none') return Colors.success;
+    if (level === 'knee') return Colors.accent;
+    return Colors.danger;
   };
 
   return (
@@ -74,6 +89,12 @@ export function MapOverlay() {
           const ty = normalizeLat(target.coordinate.lat);
 
           const isMstEdge = mstResult?.mstEdges.some((e) => e.id === road.id);
+          
+          // Check if this road is part of the active A* path
+          const isRouteEdge = routeResult?.path && (
+            (routeResult.path.indexOf(road.sourceId) !== -1 && routeResult.path.indexOf(road.targetId) === routeResult.path.indexOf(road.sourceId) + 1) ||
+            (routeResult.path.indexOf(road.targetId) !== -1 && routeResult.path.indexOf(road.sourceId) === routeResult.path.indexOf(road.targetId) + 1)
+          );
 
           return (
             <Group key={road.id}>
@@ -84,6 +105,15 @@ export function MapOverlay() {
                   style="stroke"
                   strokeWidth={6}
                   opacity={0.3}
+                />
+              )}
+              {isRouteEdge && (
+                <Path
+                  path={`M ${sx} ${sy} L ${tx} ${ty}`}
+                  color={Colors.activeRoute}
+                  style="stroke"
+                  strokeWidth={6}
+                  opacity={0.5}
                 />
               )}
               <Path
@@ -106,7 +136,16 @@ export function MapOverlay() {
 
           return (
             <Group key={b.id}>
-              {/* Report age pulsing ring could go here */}
+              {/* Pulse effect if critical */}
+              {b.urgencyScore > 80 && (
+                <Path
+                  path={getHexagonPath(cx, cy, r + 4)}
+                  color={Colors.accent}
+                  style="stroke"
+                  strokeWidth={1}
+                  opacity={0.4}
+                />
+              )}
               <Path
                 path={getHexagonPath(cx, cy, r)}
                 color={getFloodColor(b.floodLevel)}
@@ -114,11 +153,10 @@ export function MapOverlay() {
               />
               <Path
                 path={getHexagonPath(cx, cy, r)}
-                color={getBorderColor('normal')}
+                color={getBorderColor(b.floodLevel)}
                 style="stroke"
                 strokeWidth={2}
               />
-              {/* Additional node details omitted for brevity in demo overlay */}
             </Group>
           );
         })}

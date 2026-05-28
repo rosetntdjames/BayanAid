@@ -7,16 +7,16 @@ import type { BarangayState, RoadState, Truck, Operation } from '@/types';
 export const DEMO_OPERATION: Operation = {
   id: 'op-001',
   name: 'Operation Bagyo Carina Response',
-  municipalityName: 'Borongan City, Eastern Samar',
+  municipalityName: 'Manila City, Metro Manila',
   startedAt: new Date().toISOString(),
 };
 
 export const DEMO_BARANGAYS: BarangayState[] = [
   {
     id: 'brgy-1',
-    name: 'Poblacion',
+    name: 'Intramuros',
     population: 4200,
-    coordinate: { lat: 11.6087, lng: 125.4317 },
+    coordinate: { lat: 14.5940, lng: 120.9780 },
     floodLevel: 'none',
     casualties: { affected: 120, displaced: 45, injured: 3, deaths: 0 },
     suppliesNeeded: ['food', 'water'],
@@ -25,9 +25,9 @@ export const DEMO_BARANGAYS: BarangayState[] = [
   },
   {
     id: 'brgy-2',
-    name: 'San Roque',
+    name: 'Sampaloc',
     population: 2100,
-    coordinate: { lat: 11.6210, lng: 125.4420 },
+    coordinate: { lat: 14.6080, lng: 120.9950 },
     floodLevel: 'knee',
     casualties: { affected: 350, displaced: 200, injured: 12, deaths: 1 },
     suppliesNeeded: ['food', 'water', 'medical'],
@@ -38,7 +38,7 @@ export const DEMO_BARANGAYS: BarangayState[] = [
     id: 'brgy-3',
     name: 'Santa Cruz',
     population: 1800,
-    coordinate: { lat: 11.5980, lng: 125.4450 },
+    coordinate: { lat: 14.6140, lng: 120.9820 },
     floodLevel: 'chest',
     casualties: { affected: 890, displaced: 600, injured: 34, deaths: 4 },
     suppliesNeeded: ['food', 'water', 'medical', 'rescue'],
@@ -47,9 +47,9 @@ export const DEMO_BARANGAYS: BarangayState[] = [
   },
   {
     id: 'brgy-4',
-    name: 'Bagong Pag-asa',
+    name: 'Binondo',
     population: 3100,
-    coordinate: { lat: 11.5900, lng: 125.4180 },
+    coordinate: { lat: 14.6000, lng: 120.9720 },
     floodLevel: 'impassable',
     casualties: { affected: 1200, displaced: 900, injured: 67, deaths: 8 },
     suppliesNeeded: ['rescue', 'medical', 'water'],
@@ -58,9 +58,9 @@ export const DEMO_BARANGAYS: BarangayState[] = [
   },
   {
     id: 'brgy-5',
-    name: 'Malinao',
+    name: 'Malate',
     population: 980,
-    coordinate: { lat: 11.6340, lng: 125.4150 },
+    coordinate: { lat: 14.5680, lng: 120.9890 },
     floodLevel: 'none',
     casualties: { affected: 40, displaced: 10, injured: 0, deaths: 0 },
     suppliesNeeded: ['food'],
@@ -69,9 +69,9 @@ export const DEMO_BARANGAYS: BarangayState[] = [
   },
   {
     id: 'brgy-6',
-    name: 'Del Carmen',
+    name: 'Ermita',
     population: 1500,
-    coordinate: { lat: 11.6150, lng: 125.4550 },
+    coordinate: { lat: 14.5820, lng: 120.9820 },
     floodLevel: 'knee',
     casualties: { affected: 230, displaced: 130, injured: 8, deaths: 0 },
     suppliesNeeded: ['food', 'water'],

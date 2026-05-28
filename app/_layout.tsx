@@ -3,7 +3,7 @@ import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { View, ActivityIndicator, StyleSheet, Platform } from 'react-native';
 import { useFonts } from 'expo-font';
-import { LoadSkiaWeb } from '@shopify/react-native-skia/lib/module/web';
+import { loadSkia } from '@/lib/skiaLoader';
 import {
   SpaceGrotesk_400Regular,
   SpaceGrotesk_500Medium,
@@ -38,7 +38,7 @@ export default function RootLayout() {
     const init = async () => {
       if (Platform.OS === 'web' && !skiaLoaded) {
         try {
-          await LoadSkiaWeb();
+          await loadSkia();
         } catch (e) {
           console.error("Failed to load Skia Web:", e);
         }
@@ -49,7 +49,7 @@ export default function RootLayout() {
       setIsReady(true);
     };
     init();
-  }, [restoreSession, initializeDemoData]);
+  }, [restoreSession, initializeDemoData, skiaLoaded]);
 
   useEffect(() => {
     if (!isReady || !fontsLoaded || !skiaLoaded || loading) return;

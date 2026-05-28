@@ -15,20 +15,156 @@ import { useAuthStore } from '@/stores/useAuthStore';
 import { useSyncStore } from '@/stores/useSyncStore';
 import { formatRelativeTime } from '@/lib/formatters';
 
+// Dynamic Sheets & Visualizers
+import { BarangayDetailSheet } from '@/components/BarangayDetailSheet';
+import { AlgorithmVisualizer } from '@/components/AlgorithmVisualizer';
+
+// Algorithm Step Builders
+import { buildPrimsVisualizerSteps } from '@/lib/algorithms/primsVisualizer';
+import { buildKnapsackVisualizerSteps } from '@/lib/algorithms/fractionalKnapsackVisualizer';
+import { buildSchedulerVisualizerSteps } from '@/lib/algorithms/taskSchedulerVisualizer';
+import { buildAStarVisualizerSteps } from '@/lib/algorithms/aStarVisualizer';
+import { buildRoadGraph } from '@/lib/graph/roadGraph';
+
+// Icons
+import { AlgoMST } from '@/components/icons/algo/AlgoMST';
+import { AlgoKnapsack } from '@/components/icons/algo/AlgoKnapsack';
+import { AlgoScheduler } from '@/components/icons/algo/AlgoScheduler';
+import { AlgoRoute } from '@/components/icons/algo/AlgoRoute';
+import type { BarangayState } from '@/types';
+
 export default function CoordinatorMapScreen() {
   const router = useRouter();
-  const { activeOperation, reports } = useOperationStore();
+  const {
+    activeOperation,
+    reports,
+    barangays,
+    roads,
+    trucks,
+    runPrims,
+    runKnapsack,
+    runScheduler,
+    runAStar,
+  } = useOperationStore();
   const { signOut } = useAuthStore();
-  const { syncQueueDepth, isOnline } = useSyncStore();
+  const { syncQueueDepth } = useSyncStore();
 
   const [panelExpanded, setPanelExpanded] = useState(false);
+  const [detailVisible, setDetailVisible] = useState(false);
+  const [selectedBarangay, setSelectedBarangay] = useState<BarangayState | null>(null);
 
-  // Initial region for Eastern Samar demo
-  const initialRegion = {
-    latitude: 11.61,
-    longitude: 125.43,
+  // Algorithm Visualizer States
+  const [visualizerVisible, setVisualizerVisible] = useState(false);
+  const [vizTitle, setVizTitle] = useState('');
+  const [vizDesc, setVizDesc] = useState('');
+  const [vizIcon, setVizIcon] = useState<React.ReactNode>(null);
+  const [vizSteps, setVizSteps] = useState<any[]>([]);
+  const [vizApply, setVizApply] = useState<() => void>(() => {});
+
+  // Map Region and Layout Tracking States
+  const [currentRegion, setCurrentRegion] = useState({
+    latitude: 14.5995,
+    longitude: 120.9842,
     latitudeDelta: 0.1,
     longitudeDelta: 0.1,
+  });
+  const [dimensions, setDimensions] = useState({ width: 400, height: 600 });
+
+  // Initial region for Manila demo
+  const initialRegion = {
+    latitude: 14.5995,
+    longitude: 120.9842,
+    latitudeDelta: 0.1,
+    longitudeDelta: 0.1,
+  };
+
+  // Dynamic projection coordinates normalization
+  const normalizeLat = (lat: number) => {
+    const minLat = currentRegion.latitude - currentRegion.latitudeDelta / 2;
+    return dimensions.height - ((lat - minLat) / currentRegion.latitudeDelta) * dimensions.height;
+  };
+
+  const normalizeLng = (lng: number) => {
+    const minLng = currentRegion.longitude - currentRegion.longitudeDelta / 2;
+    return ((lng - minLng) / currentRegion.longitudeDelta) * dimensions.width;
+  };
+
+  // Algorithm Actions
+  const handleOpenMST = () => {
+    const nodes = [...barangays.values()];
+    const edges = [...roads.values()];
+    const rootId = nodes[0]?.id || 'brgy-1';
+    const steps = buildPrimsVisualizerSteps({ nodes, edges, rootId });
+
+    setVizTitle("Prim's MST — Minimum Road Network");
+    setVizDesc("Computes the minimum passable road network required to keep all visited barangays connected during the typhoon response.");
+    setVizIcon(<AlgoMST size={32} color={Colors.accent} />);
+    setVizSteps(steps);
+    setVizApply(() => () => runPrims());
+    setVisualizerVisible(true);
+  };
+
+  const handleOpenKnapsack = () => {
+    const input = {
+      trucks: trucks.map((t) => ({ id: t.id, capacityKg: t.capacityKg, capacityVol: t.capacityVol })),
+      barangays: [...barangays.values()].map((b) => ({
+        id: b.id,
+        name: b.name,
+        urgencyScore: b.urgencyScore,
+        distanceCost: 5.0,
+        suppliesNeeded: b.suppliesNeeded.map((s) => ({ type: s, weightKg: 200, volumeL: 400, units: 50 })),
+      })),
+    };
+    const steps = buildKnapsackVisualizerSteps(input);
+
+    setVizTitle("Fractional Knapsack — Supply Allocator");
+    setVizDesc("Greedily packs relief trucks to maximize resource value (urgency ratio) for affected barangays.");
+    setVizIcon(<AlgoKnapsack size={32} color={Colors.accent} />);
+    setVizSteps(steps);
+    setVizApply(() => () => runKnapsack());
+    setVisualizerVisible(true);
+  };
+
+  const handleOpenScheduler = () => {
+    const now = Math.floor(Date.now() / 1000);
+    const deployments = [...barangays.values()]
+      .filter((b) => b.urgencyScore > 20)
+      .map((b, i) => ({
+        id: `dep-${b.id}`,
+        barangayId: b.id,
+        deadline: now + (i + 1) * 3600,
+        priority: Math.min(5, Math.ceil(b.urgencyScore / 20)),
+        estimatedDurationMin: 30 + i * 15,
+      }));
+    const input = { deployments, availableTrucks: Math.max(1, trucks.length) };
+    const steps = buildSchedulerVisualizerSteps(input);
+
+    setVizTitle("Earliest Deadline First — Task Scheduler");
+    setVizDesc("Optimizes truck dispatch queues based on emergency deadlines and barangay priorities.");
+    setVizIcon(<AlgoScheduler size={32} color={Colors.accent} />);
+    setVizSteps(steps);
+    setVizApply(() => () => runScheduler());
+    setVisualizerVisible(true);
+  };
+
+  const handleOpenRoute = () => {
+    const nodes = [...barangays.values()];
+    const edges = [...roads.values()];
+    const graph = buildRoadGraph(edges);
+    const coordinates = new Map(nodes.map((n) => [n.id, n.coordinate]));
+    const nodeNames = new Map(nodes.map((n) => [n.id, n.name]));
+
+    const sourceId = nodes[0]?.id || 'brgy-1';
+    const targetId = selectedBarangay?.id || 'brgy-3';
+
+    const steps = buildAStarVisualizerSteps({ graph, sourceId, targetId, coordinates }, nodeNames);
+
+    setVizTitle(`A* Pathfinding — Route to ${nodeNames.get(targetId) || targetId}`);
+    setVizDesc(`Finds the absolute fastest passable path from operations center (Poblacion) to ${nodeNames.get(targetId) || targetId}, bypassing blocked streets.`);
+    setVizIcon(<AlgoRoute size={32} color={Colors.accent} />);
+    setVizSteps(steps);
+    setVizApply(() => () => runAStar(targetId));
+    setVisualizerVisible(true);
   };
 
   return (
@@ -50,7 +186,7 @@ export default function CoordinatorMapScreen() {
             SIG 3
           </MonoText>
           <UIText size={12} color={Colors.textSecondary}>
-            E. SAMAR
+            MANILA
           </UIText>
         </View>
 
@@ -65,7 +201,13 @@ export default function CoordinatorMapScreen() {
       </View>
 
       {/* Map Canvas */}
-      <View style={styles.mapContainer}>
+      <View 
+        style={styles.mapContainer}
+        onLayout={(e) => {
+          const { width, height } = e.nativeEvent.layout;
+          setDimensions({ width, height });
+        }}
+      >
         {Platform.OS !== 'web' ? (() => {
           const MapView = require('react-native-maps').default;
           const { PROVIDER_DEFAULT } = require('react-native-maps');
@@ -76,13 +218,43 @@ export default function CoordinatorMapScreen() {
               initialRegion={initialRegion}
               customMapStyle={mapStyleDark}
               pitchEnabled={false}
+              onRegionChange={setCurrentRegion}
             />
           );
         })() : (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: '#242f3e' }]} />
         )}
         {/* Skia Overlay */}
-        <MapOverlay />
+        <MapOverlay region={currentRegion} dimensions={dimensions} />
+
+        <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+          {[...barangays.values()].map((b) => {
+            const x = normalizeLng(b.coordinate.lng);
+            const y = normalizeLat(b.coordinate.lat);
+            
+            // Only render touch target if it is on the visible screen area
+            if (x < -24 || x > dimensions.width + 24 || y < -24 || y > dimensions.height + 24) return null;
+
+            return (
+              <TouchableOpacity
+                key={b.id}
+                style={{
+                  position: 'absolute',
+                  left: x - 24,
+                  top: y - 24,
+                  width: 48,
+                  height: 48,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                onPress={() => {
+                  setSelectedBarangay(b);
+                  setDetailVisible(true);
+                }}
+              />
+            );
+          })}
+        </View>
       </View>
 
       {/* FAB */}
@@ -116,7 +288,7 @@ export default function CoordinatorMapScreen() {
                 TRUCKS
               </UIText>
               <MonoText size={18} bold>
-                3/3
+                {trucks.filter((t) => t.status === 'enroute').length}/{trucks.length}
               </MonoText>
             </View>
             <View style={styles.stat}>
@@ -133,26 +305,53 @@ export default function CoordinatorMapScreen() {
         {panelExpanded && (
           <ScrollView style={styles.panelContent} showsVerticalScrollIndicator={false}>
             <AlgorithmGrid
-              onPressMST={() => {}} // TODO: Hook up visualizer
-              onPressKnapsack={() => {}}
-              onPressScheduler={() => {}}
-              onPressRoute={() => {}}
+              onPressMST={handleOpenMST}
+              onPressKnapsack={handleOpenKnapsack}
+              onPressScheduler={handleOpenScheduler}
+              onPressRoute={handleOpenRoute}
             />
 
             <UIText weight="bold" size={16} style={styles.feedTitle}>
               Recent Reports
             </UIText>
-            {reports.slice(0, 5).map((r) => (
-              <View key={r.id} style={styles.feedItem}>
-                <UIText size={14}>{r.barangayId}</UIText>
-                <MonoText size={12} color={Colors.textSecondary}>
-                  {formatRelativeTime(r.submittedAt)}
-                </MonoText>
-              </View>
-            ))}
+            {reports.length === 0 ? (
+              <UIText size={14} color={Colors.textMuted} style={{ textAlign: 'center', marginTop: Spacing.md }}>
+                No ground reports received yet.
+              </UIText>
+            ) : (
+              reports.slice(0, 5).map((r) => {
+                const b = barangays.get(r.barangayId);
+                return (
+                  <View key={r.id} style={styles.feedItem}>
+                    <UIText size={14}>{b?.name || r.barangayId}</UIText>
+                    <MonoText size={12} color={Colors.textSecondary}>
+                      {formatRelativeTime(r.submittedAt)}
+                    </MonoText>
+                  </View>
+                );
+              })
+            )}
           </ScrollView>
         )}
       </View>
+
+      {/* Barangay Detail Modal */}
+      <BarangayDetailSheet
+        visible={detailVisible}
+        onClose={() => setDetailVisible(false)}
+        barangay={selectedBarangay}
+      />
+
+      {/* Algorithm Visualizer Modal */}
+      <AlgorithmVisualizer
+        visible={visualizerVisible}
+        onClose={() => setVisualizerVisible(false)}
+        title={vizTitle}
+        description={vizDesc}
+        icon={vizIcon}
+        steps={vizSteps}
+        onApply={vizApply}
+      />
     </SafeAreaView>
   );
 }
